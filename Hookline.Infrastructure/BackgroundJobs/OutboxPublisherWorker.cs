@@ -21,6 +21,11 @@ namespace Hookline.Infrastructure.BackgroundJobs
         private const string RetryExchangeName = "webhook_retry_exchange";
         private const string RetryQueueName = "webhook_retry_queue";
         private const string RetryRoutingKey = "webhook.retry";
+
+        private const string DlqExchangeName = "webhook_dlq_exchange";
+        private const string DlqQueueName = "webhook_dlq_queue";
+        private const string DlqRoutingKey = "webhook.dead";
+
         public OutboxPublisherWorker(IServiceScopeFactory scopeFactory,
         IConnection rabbitConnection, ILogger<OutboxPublisherWorker> logger)
         {
@@ -83,6 +88,33 @@ namespace Hookline.Infrastructure.BackgroundJobs
                 routingKey: RetryRoutingKey,
                 cancellationToken: stoppingToken);
 
+            await channel.ExchangeDeclareAsync(
+                exchange: DlqExchangeName,
+                type: ExchangeType.Direct,
+                durable: true,
+                autoDelete: false,
+                cancellationToken: stoppingToken);
+
+            var dqlArguments = new Dictionary<string, object?>
+            {
+                ["x-max-length"] = 10_000,
+                ["x-overflow"] = "drop=head"
+            };
+
+            await channel.QueueDeclareAsync(
+                queue: DlqQueueName,
+                durable: true,
+                exclusive: false,
+                autoDelete: false,
+                arguments: dqlArguments,
+                cancellationToken: stoppingToken);
+
+            await channel.QueueBindAsync(
+                exchange: DlqExchangeName,
+                queue: DlqQueueName,
+                routingKey: DlqRoutingKey,
+                cancellationToken: stoppingToken);
+
             while (!stoppingToken.IsCancellationRequested)
             {
                 try
@@ -110,6 +142,10 @@ namespace Hookline.Infrastructure.BackgroundJobs
                                 "DeliveryRetry" => (
                                 Exchange: RetryExchangeName,
                                 RoutingKey: RetryRoutingKey),
+
+                                "DeliveryDead" => (
+                                    Exchange: ExchangeName,
+                                    RoutingKey: RoutingKey),
 
                                 _ => throw new InvalidOperationException(
                                     $"Неизвестный тип сообщения outbox: {message.MessageType}")

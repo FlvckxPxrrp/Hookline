@@ -7,9 +7,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
-using System.Diagnostics;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Hookline.Infrastructure.BackgroundJobs
@@ -21,6 +19,7 @@ namespace Hookline.Infrastructure.BackgroundJobs
         private readonly ILogger<RabbitMqConsumerWorker> _logger;
 
         private const string QueueName = "webhook_delivery_queue";
+        private const int MaxDeliveryAttempts = 5;
 
         public RabbitMqConsumerWorker(
         IServiceScopeFactory scopeFactory,
@@ -83,7 +82,7 @@ namespace Hookline.Infrastructure.BackgroundJobs
                         return;
                     }
 
-                    if (evt.Status == "Delivered")
+                    if (evt.Status is "Delivered" or "Failed")
                     {
                         _logger.LogInformation("Событие {EventId} уже доставлено ранее. Пропускаем.", evt.Id);
                         await channel.BasicAckAsync(ea.DeliveryTag, false, stoppingToken);
@@ -107,12 +106,20 @@ namespace Hookline.Infrastructure.BackgroundJobs
 
                     bool hasRetry = false;
                     bool hasPermanentFailure = false;
+                    int attemptsDone = 0;
+                    string? lastError = null;
 
                     foreach (var sub in subscribers)
                     {
                         var result = await deliveryService.DeliveryAsync(sub.Url, evt.Payload, stoppingToken);
 
                         var outcome = DeliveryResultClassifier.Classify(result);
+
+                        var attemptCount = await db.DeliveryAttempts.CountAsync
+                            (a => a.EventId == evt.Id && a.SubscriberId == sub.Id, stoppingToken) + 1;
+
+                        attemptsDone = attemptCount;
+                        lastError = result.Error ?? $"HTTP {result.StatusCode}";
 
                         _logger.LogInformation(
                             "Результат доставки события {EventId} подписчику {SubscriberId}: {Outcome}",
@@ -122,6 +129,12 @@ namespace Hookline.Infrastructure.BackgroundJobs
                         {
                             case DeliveryOutcome.Success:
                                 break;
+                            case DeliveryOutcome.Retry when attemptsDone >= MaxDeliveryAttempts:
+                                hasPermanentFailure = true;
+                                _logger.LogWarning(
+                                    "Событие {EventId}: подписчик {SubscriberId} исчерпал {Max} попыток.",
+                                    evt.Id, sub.Id, MaxDeliveryAttempts);
+                                break;
                             case DeliveryOutcome.Retry:
                                 hasRetry = true;
                                 break;
@@ -129,10 +142,6 @@ namespace Hookline.Infrastructure.BackgroundJobs
                                 hasPermanentFailure = true;
                                 break;
                         }
-
-                        var attemptCount = await db.DeliveryAttempts.CountAsync
-                        (a => a.EventId == evt.Id && a.SubscriberId == sub.Id, stoppingToken) + 1;
-
 
                         db.DeliveryAttempts.Add(new Domain.Entities.DeliveryAttempt
                         {
@@ -154,6 +163,13 @@ namespace Hookline.Infrastructure.BackgroundJobs
                     if (hasPermanentFailure)
                     {
                         evt.Status = "Failed";
+
+                        db.OutboxMessages.Add(Domain.Entities.OutboxMessages.CreateDeliveryDead(
+                            evt.Id, attemptsDone, lastError));
+
+                        _logger.LogWarning(
+                            "Событие {EventId} не будет доставлено. Сообщение уходит в DLQ.",
+                            evt.Id);
                     }
                     else if (hasRetry)
                     {

@@ -22,5 +22,22 @@ namespace Hookline.Domain.Entities
                 CreatedAt = DateTime.UtcNow
             };
         }
+
+        public static OutboxMessages CreateDeliveryDead(Guid eventId, int attempts, string? lastError)
+        {
+            return new OutboxMessages
+            {
+                Id = Guid.NewGuid(),
+                MessageType = "DeliveryDead",
+                Payload = JsonSerializer.Serialize(new
+                {
+                    EventId = eventId,
+                    Attempts = attempts,
+                    LastError = lastError
+                }),
+                Processed = false,
+                CreatedAt = DateTime.UtcNow
+            };
+        }
     }
 }
