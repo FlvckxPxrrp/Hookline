@@ -9,6 +9,7 @@ using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Hookline.Infrastructure.BackgroundJobs
@@ -104,7 +105,8 @@ namespace Hookline.Infrastructure.BackgroundJobs
                         return;
                     }
 
-                    bool allSuccess = true;
+                    bool hasRetry = false;
+                    bool hasPermanentFailure = false;
 
                     foreach (var sub in subscribers)
                     {
@@ -116,7 +118,17 @@ namespace Hookline.Infrastructure.BackgroundJobs
                             "Результат доставки события {EventId} подписчику {SubscriberId}: {Outcome}",
                             evt.Id, sub.Id, outcome);
 
-                        if (!result.IsSuccess) allSuccess = false;
+                        switch (outcome)
+                        {
+                            case DeliveryOutcome.Success:
+                                break;
+                            case DeliveryOutcome.Retry:
+                                hasRetry = true;
+                                break;
+                            default:
+                                hasPermanentFailure = true;
+                                break;
+                        }
 
                         var attemptCount = await db.DeliveryAttempts.CountAsync
                         (a => a.EventId == evt.Id && a.SubscriberId == sub.Id, stoppingToken) + 1;
@@ -135,16 +147,25 @@ namespace Hookline.Infrastructure.BackgroundJobs
                             CompletedAt = DateTime.UtcNow
                         });
                     }
-                    if (allSuccess)
+
+                    evt.LockedUntil = null;
+                    evt.NextRetryAt = null;
+
+                    if (hasPermanentFailure)
                     {
-                        evt.Status = "Delivered";
-                        evt.LockedUntil = null;
+                        evt.Status = "Failed";
+                    }
+                    else if (hasRetry)
+                    {
+                        evt.Status = "Pending";
+                        db.OutboxMessages.Add(Domain.Entities.OutboxMessages.CreateDeliveryRetry(evt.Id));
+
+                        _logger.LogInformation(
+                            "Событие {EventId} поставлено в retry через outbox.", evt.Id);
                     }
                     else
                     {
-                        evt.Status = "Pending";
-                        evt.NextRetryAt = DateTime.UtcNow.AddMinutes(1);
-                        evt.LockedUntil = null;
+                        evt.Status = "Delivered";
                     }
 
                     await db.SaveChangesAsync(stoppingToken);
