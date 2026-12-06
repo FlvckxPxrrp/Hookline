@@ -108,10 +108,10 @@ namespace Hookline.Api.Controllers
                 _logger.LogInformation("Гонка при приеме вебхука от {Source}: externalId={ExternalId} " +
                     "уже сохранен как {EventId}", source, externalId, winnerId);
 
-                return Accepted(new {eventId = incomingEvent.Id, duplicate = false});
+                return Accepted(new { eventId = winnerId, duplicate = true });
             }
 
-            return Accepted(new {eventId = incomingEvent.Id});
+            return Accepted(new { eventId = incomingEvent.Id, duplicate = false });
         }        
 
         private static string ResolveExternalId(IHeaderDictionary headers, string rawbody)

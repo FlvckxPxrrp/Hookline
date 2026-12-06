@@ -98,7 +98,7 @@ namespace Hookline.Infrastructure.BackgroundJobs
             var dqlArguments = new Dictionary<string, object?>
             {
                 ["x-max-length"] = 10_000,
-                ["x-overflow"] = "drop=head"
+                ["x-overflow"] = "drop-head"
             };
 
             await channel.QueueDeclareAsync(
