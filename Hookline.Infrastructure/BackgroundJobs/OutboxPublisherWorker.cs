@@ -144,8 +144,8 @@ namespace Hookline.Infrastructure.BackgroundJobs
                                 RoutingKey: RetryRoutingKey),
 
                                 "DeliveryDead" => (
-                                    Exchange: ExchangeName,
-                                    RoutingKey: RoutingKey),
+                                    Exchange: DlqExchangeName,
+                                    RoutingKey: DlqRoutingKey),
 
                                 _ => throw new InvalidOperationException(
                                     $"Неизвестный тип сообщения outbox: {message.MessageType}")
