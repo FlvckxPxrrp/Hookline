@@ -73,6 +73,36 @@ namespace Hookline.Infrastructure.Migrations
                     b.ToTable("delivery_attempts", (string)null);
                 });
 
+            modelBuilder.Entity("Hookline.Domain.Entities.DeliveryJob", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("SubscriberId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId", "SubscriberId")
+                        .IsUnique();
+
+                    b.ToTable("delivery_jobs", (string)null);
+                });
+
             modelBuilder.Entity("Hookline.Domain.Entities.IncomingEvent", b =>
                 {
                     b.Property<Guid>("Id")
@@ -212,6 +242,17 @@ namespace Hookline.Infrastructure.Migrations
                     b.Navigation("Event");
 
                     b.Navigation("Subscriber");
+                });
+
+            modelBuilder.Entity("Hookline.Domain.Entities.DeliveryJob", b =>
+                {
+                    b.HasOne("Hookline.Domain.Entities.IncomingEvent", "Event")
+                        .WithMany()
+                        .HasForeignKey("EventId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Event");
                 });
 
             modelBuilder.Entity("Hookline.Domain.Entities.IncomingEvent", b =>
