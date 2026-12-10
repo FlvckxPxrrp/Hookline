@@ -11,6 +11,7 @@ namespace Hookline.Infrastructure.Persistence
         public DbSet<Subscriber> Subscribers { get; set; }
         public DbSet<DeliveryAttempt> DeliveryAttempts { get; set; }
         public DbSet<OutboxMessages> OutboxMessages { get; set; }
+        public DbSet<DeliveryJob> DeliveryJobs { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

@@ -3,6 +3,11 @@ using Hookline.Domain.Entities;
 using Hookline.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion.Internal;
 
 namespace Hookline.Api.Controllers
 {
@@ -32,11 +37,7 @@ namespace Hookline.Api.Controllers
 
             Request.Body.Position = 0;
 
-            var headers = Request.Headers.ToDictionary(h=>h.Key, h => h.Value.ToString());
-
-            var externalId = headers.TryGetValue("X-GitHub-Delivery", out var deliveryId)
-                ? deliveryId
-                : Guid.NewGuid().ToString();
+            var headers = Request.Headers.ToDictionary(h=>h.Key, h => h.Value.ToString());            
 
             var eventType = headers.TryGetValue("X-GitHub-Event", out var evtType)
                 ? evtType
@@ -47,6 +48,18 @@ namespace Hookline.Api.Controllers
                 _logger.LogWarning("Отклонен вебхук от {Source}: неверная подпись", source);
 
                 return Unauthorized(new { error = "Invalid signature" });
+            }
+
+            var externalId = ResolveExternalId(Request.Headers, rawBody);
+
+            var duplicateId = await FindEventIdAsync(source, externalId, ct);
+
+            if(duplicateId is not null)
+            {
+                _logger.LogInformation("Повторный вебхук от {Source}: externalId={ExternalId}, " +
+                    "возвращаю существующее событие {EventId}",source, externalId, duplicateId);
+
+                return Accepted(new { eventId = duplicateId, duplicate = true });
             }
 
             var incomingEvent = new IncomingEvent
@@ -60,15 +73,14 @@ namespace Hookline.Api.Controllers
                 ReceivedAt = DateTime.UtcNow,
                 Status = "Received"
             };
-
-            using var transaction = await _context.Database.BeginTransactionAsync(ct);
+           
             try
             {
+                using var transaction = await _context.Database.BeginTransactionAsync(ct);
                 _context.IncomingEvents.Add(incomingEvent);
 
                 _logger.LogInformation("Webhook received: source={Source}, eventType={EventType}, " +
-               "externalId={ExternalId}, eventId={EventId}",
-                source, eventType, externalId, incomingEvent.Id);
+                    "externalId={ExternalId}, eventId={EventId}", source, eventType, externalId, incomingEvent.Id);
 
                 var outboxMsg = new OutboxMessages
                 {
@@ -84,13 +96,54 @@ namespace Hookline.Api.Controllers
                 await _context.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
             }
-            catch
+            catch(DbUpdateException ex) when (IsUniqueViolation(ex))
             {
-                await transaction.RollbackAsync(ct);
-                throw;
+                _context.ChangeTracker.Clear();
+
+                var winnerId = await FindEventIdAsync(source, externalId, ct);
+
+                if (winnerId is null)
+                    throw;
+
+                _logger.LogInformation("Гонка при приеме вебхука от {Source}: externalId={ExternalId} " +
+                    "уже сохранен как {EventId}", source, externalId, winnerId);
+
+                return Accepted(new { eventId = winnerId, duplicate = true });
             }
 
-            return Accepted(new {eventId = incomingEvent.Id});
+            return Accepted(new { eventId = incomingEvent.Id, duplicate = false });
         }        
+
+        private static string ResolveExternalId(IHeaderDictionary headers, string rawbody)
+        {
+            if(headers.TryGetValue("X-GitHub-Delivery", out var deliveryId))
+            {
+                var value = deliveryId.ToString();
+
+                if (!string.IsNullOrWhiteSpace(value))
+                    return value;
+            }
+
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(rawbody));
+
+            return Convert.ToHexString(hash);            
+        }
+
+        private Task<Guid?> FindEventIdAsync(string source, string externalId, CancellationToken ct)
+        {
+            return _context.IncomingEvents
+                .AsNoTracking()
+                .Where(e => e.Source == source && e.ExternalId == externalId)
+                .Select(e => (Guid?)e.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+        
+        private static bool IsUniqueViolation(DbUpdateException ex)
+        {
+            return ex.InnerException is PostgresException
+            {
+                SqlState: PostgresErrorCodes.UniqueViolation
+            };
+        }
     }
 }
